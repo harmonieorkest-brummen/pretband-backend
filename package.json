@@ -28,7 +28,7 @@
 		"js-yaml": "^4.3.0",
 		"path-to-regexp": "^6.3.0",
 		"smol-toml": "^1.7.1",
-		"undici": "^6.29.1",
+		"undici": "^8.0.0",
 		"@vercel/python-analysis": {
 			"minimatch": "^11.0.0"
 		},
