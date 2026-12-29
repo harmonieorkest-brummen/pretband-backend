@@ -42,6 +42,7 @@ export function createAgendaHandler(dependencies = defaultDependencies) {
 				});
 			}
 
+			const ids = new Set<string>();
 			for (const event of body.events) {
 				if (
 					!event ||
@@ -53,6 +54,18 @@ export function createAgendaHandler(dependencies = defaultDependencies) {
 							"Invalid event id: 1-128 chars, without ':', whitespace or glob characters",
 					});
 				}
+
+				if (
+					ids.has(event.id) ||
+					[event.date, event.title, event.location].some(
+						(v) => v !== undefined && typeof v !== "string",
+					)
+				) {
+					return res.status(400).json({
+						error: `Invalid event "${event.id}": duplicate id or non-text field`,
+					});
+				}
+				ids.add(event.id);
 			}
 
 			await dependencies.setAgenda({ events: body.events });

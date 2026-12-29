@@ -42,6 +42,7 @@ export function createMembersHandler(dependencies = defaultDependencies) {
 				});
 			}
 
+			const keys = new Set<string>();
 			for (const section of body.sections) {
 				if (
 					!section ||
@@ -61,6 +62,12 @@ export function createMembersHandler(dependencies = defaultDependencies) {
 						error: `Invalid names for section "${section.key}": expected an array of strings`,
 					});
 				}
+				if (keys.has(section.key)) {
+					return res
+						.status(400)
+						.json({ error: `Duplicate section key "${section.key}"` });
+				}
+				keys.add(section.key);
 			}
 
 			await dependencies.setMembers({ sections: body.sections });

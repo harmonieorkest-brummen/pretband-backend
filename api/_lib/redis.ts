@@ -1,7 +1,17 @@
 import { createClient } from "redis";
 import type { AgendaData, MembersData, RedirectsData } from "./types.js";
 
+type RedisTransaction = {
+	del(keys: string[]): unknown;
+	sAdd(key: string, members: string[]): unknown;
+	hSet(key: string, data: Record<string, string>): unknown;
+	expireAt(key: string, timestamp: number): unknown;
+	set(key: string, value: string): unknown;
+	exec(): Promise<unknown>;
+};
+
 type RedisClient = {
+	multi(): RedisTransaction;
 	keys(pattern: string): Promise<string[]>;
 	sMembers(key: string): Promise<string[]>;
 	del(keys: string[]): Promise<unknown>;
@@ -17,11 +27,20 @@ type RedisClient = {
 };
 
 const REDIRECT_PREFIX = "redirect:";
+// Section order, including empty sections. Sets and KEYS keep no order.
+const MEMBERS_ORDER_KEY = "members:order";
 
 let clientPromise: Promise<RedisClient> | null = null;
 
 function getClient(): Promise<RedisClient> {
-	clientPromise ??= createClient({ url: process.env.REDIS_URL }).connect();
+	clientPromise ??= createClient({ url: process.env.REDIS_URL })
+		// Without a listener an "error" event crashes the instance.
+		.on("error", (error) => console.error("Redis error:", error))
+		.connect()
+		.catch((error) => {
+			clientPromise = null;
+			throw error;
+		});
 	return clientPromise;
 }
 
@@ -32,7 +51,8 @@ export function createRedisStore(
 		getMembers: async (): Promise<MembersData | null> => {
 			const client = await resolveClient();
 			const keys = await client.keys("section:*:members");
-			if (!keys.length) return { sections: [] };
+			const raw = await client.get(MEMBERS_ORDER_KEY);
+			const order: string[] = raw ? JSON.parse(raw) : [];
 
 			const sections: MembersData["sections"] = [];
 			for (const key of keys) {
@@ -41,22 +61,39 @@ export function createRedisStore(
 				sections.push({ key: sectionKey, names });
 			}
 
+			// Redis drops empty sets, so restore those from the saved order.
+			for (const key of order) {
+				if (!sections.some((s) => s.key === key)) {
+					sections.push({ key, names: [] });
+				}
+			}
+			// Sections missing from the order go last.
+			const rank = (key: string) =>
+				order.includes(key) ? order.indexOf(key) : order.length;
+			sections.sort((a, b) => rank(a.key) - rank(b.key));
+
 			return { sections };
 		},
 
 		setMembers: async (data: MembersData) => {
 			const client = await resolveClient();
 			const existingKeys = await client.keys("section:*:members");
+			const tx = client.multi();
 			if (existingKeys.length > 0) {
-				await client.del(existingKeys);
+				tx.del(existingKeys);
 			}
 
 			for (const section of data.sections) {
 				if (section.names && section.names.length > 0) {
 					const key = `section:${section.key}:members`;
-					await client.sAdd(key, section.names);
+					tx.sAdd(key, section.names);
 				}
 			}
+			tx.set(
+				MEMBERS_ORDER_KEY,
+				JSON.stringify(data.sections.map((s) => s.key)),
+			);
+			await tx.exec();
 		},
 
 		getAgenda: async (): Promise<AgendaData | null> => {
@@ -97,13 +134,14 @@ export function createRedisStore(
 		setAgenda: async (data: AgendaData) => {
 			const client = await resolveClient();
 			const existingKeys = await client.keys("event:*");
+			const tx = client.multi();
 			if (existingKeys.length > 0) {
-				await client.del(existingKeys);
+				tx.del(existingKeys);
 			}
 
 			for (const event of data.events) {
 				const key = `event:${event.id}`;
-				await client.hSet(key, {
+				tx.hSet(key, {
 					date: event.date || "",
 					title: event.title || "",
 					location: event.location || "",
@@ -114,10 +152,11 @@ export function createRedisStore(
 					if (!Number.isNaN(dateObj.getTime())) {
 						dateObj.setMonth(dateObj.getMonth() + 1);
 						// Expire 1 month after the event date
-						await client.expireAt(key, Math.floor(dateObj.getTime() / 1000));
+						tx.expireAt(key, Math.floor(dateObj.getTime() / 1000));
 					}
 				}
 			}
+			await tx.exec();
 		},
 
 		getRedirects: async (): Promise<RedirectsData> => {
@@ -154,16 +193,18 @@ export function createRedisStore(
 		setRedirects: async (data: RedirectsData) => {
 			const client = await resolveClient();
 			const existingKeys = await client.keys(`${REDIRECT_PREFIX}*`);
+			const tx = client.multi();
 			if (existingKeys.length > 0) {
-				await client.del(existingKeys);
+				tx.del(existingKeys);
 			}
 
 			for (const redirect of data.redirects) {
-				await client.hSet(`${REDIRECT_PREFIX}${redirect.slug}`, {
+				tx.hSet(`${REDIRECT_PREFIX}${redirect.slug}`, {
 					url: redirect.url,
 					label: redirect.label || "",
 				});
 			}
+			await tx.exec();
 			// scans:* counters are intentionally left untouched so scan totals
 			// survive config edits. Removed slugs leave a harmless orphan counter.
 		},

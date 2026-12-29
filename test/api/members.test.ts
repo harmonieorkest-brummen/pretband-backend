@@ -184,3 +184,30 @@ test("members handler rejects unsupported methods", async () => {
 	assert.equal(res.statusCode, 405);
 	assert.deepEqual(res.jsonBody, { error: "Method not allowed" });
 });
+
+test("members handler rejects duplicate ids without writing", async () => {
+	const handler = createMembersHandler({
+		handleCors: () => false,
+		requireAuth: async () => ({ admin: true }),
+		getMembers: async () => members,
+		setMembers: async () => {
+			throw new Error("setMembers should not be called");
+		},
+	});
+	const res = createResponse();
+
+	await handler(
+		createRequest({
+			method: "PUT",
+			body: {
+				sections: [
+					{ key: "a", names: [] },
+					{ key: "a", names: [] },
+				],
+			},
+		}),
+		res,
+	);
+
+	assert.equal(res.statusCode, 400);
+});

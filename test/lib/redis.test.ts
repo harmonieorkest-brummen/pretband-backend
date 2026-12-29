@@ -24,6 +24,25 @@ class FakeRedisClient {
 	ttlResults = new Map<string, number>();
 	getResults = new Map<string, string | null>();
 
+	// Commands are only recorded (applied) when exec runs, like MULTI/EXEC.
+	multi() {
+		const queue: (() => Promise<unknown>)[] = [];
+		return {
+			del: (keys: string[]) => queue.push(() => this.del(keys)),
+			sAdd: (key: string, members: string[]) =>
+				queue.push(() => this.sAdd(key, members)),
+			hSet: (key: string, data: Record<string, string>) =>
+				queue.push(() => this.hSet(key, data)),
+			expireAt: (key: string, at: number) =>
+				queue.push(() => this.expireAt(key, at)),
+			set: (key: string, value: string) =>
+				queue.push(() => this.set(key, value)),
+			exec: async () => {
+				for (const command of queue) await command();
+			},
+		};
+	}
+
 	async keys(pattern: string): Promise<string[]> {
 		this.calls.push(["keys", pattern]);
 		return this.keyResults.get(pattern) ?? [];
@@ -95,7 +114,10 @@ test("getMembers returns an empty sections array when Redis has no member keys",
 	const members = await store.getMembers();
 
 	assert.deepEqual(members, { sections: [] });
-	assert.deepEqual(client.calls, [["keys", "section:*:members"]]);
+	assert.deepEqual(client.calls, [
+		["keys", "section:*:members"],
+		["get", "members:order"],
+	]);
 });
 
 test("getMembers maps section keys to section names and member lists", async () => {
@@ -118,6 +140,7 @@ test("getMembers maps section keys to section names and member lists", async () 
 	});
 	assert.deepEqual(client.calls, [
 		["keys", "section:*:members"],
+		["get", "members:order"],
 		["sMembers", "section:trumpets:members"],
 		["sMembers", "section:drums:members"],
 	]);
@@ -144,6 +167,7 @@ test("setMembers replaces existing member keys and writes only non-empty section
 		["del", ["section:old-a:members", "section:old-b:members"]],
 		["sAdd", "section:trumpets:members", ["Ada", "Ben"]],
 		["sAdd", "section:drums:members", ["Chris"]],
+		["set", "members:order", '["trumpets","empty","drums"]'],
 	]);
 });
 
@@ -158,6 +182,7 @@ test("setMembers skips deletion when there are no existing keys", async () => {
 	assert.deepEqual(client.calls, [
 		["keys", "section:*:members"],
 		["sAdd", "section:sax:members", ["Dana"]],
+		["set", "members:order", '["sax"]'],
 	]);
 });
 
@@ -458,4 +483,34 @@ test("setStat and readRawStat round-trip a raw string value", async () => {
 		["get", "stats:last_login"],
 		["get", "stats:never_set"],
 	]);
+});
+
+test("getMembers follows the saved order, keeps empty sections and puts unknown ones last", async () => {
+	const client = new FakeRedisClient();
+	client.keyResults.set("section:*:members", [
+		"section:new:members",
+		"section:drums:members",
+		"section:trumpets:members",
+	]);
+	client.getResults.set("members:order", '["trumpets","empty","drums"]');
+
+	const members = await createStore(client).getMembers();
+
+	assert.deepEqual(
+		members?.sections.map((s) => s.key),
+		["trumpets", "empty", "drums", "new"],
+	);
+});
+
+test("a save that fails before EXEC changes nothing", async () => {
+	const client = new FakeRedisClient();
+	client.keyResults.set("event:*", ["event:keep"]);
+	const broken = null as unknown as { id: string };
+
+	await assert.rejects(
+		createStore(client).setAgenda({
+			events: [broken as never],
+		}),
+	);
+	assert.deepEqual(client.calls, [["keys", "event:*"]]);
 });

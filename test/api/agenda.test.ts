@@ -187,3 +187,25 @@ test("agenda handler rejects unsupported methods", async () => {
 	assert.equal(res.statusCode, 405);
 	assert.deepEqual(res.jsonBody, { error: "Method not allowed" });
 });
+
+test("agenda handler rejects duplicate ids without writing", async () => {
+	const handler = createAgendaHandler({
+		handleCors: () => false,
+		requireAuth: async () => ({ admin: true }),
+		getAgenda: async () => agenda,
+		setAgenda: async () => {
+			throw new Error("setAgenda should not be called");
+		},
+	});
+	const res = createResponse();
+
+	await handler(
+		createRequest({
+			method: "PUT",
+			body: { events: [{ id: "a" }, { id: "a" }] },
+		}),
+		res,
+	);
+
+	assert.equal(res.statusCode, 400);
+});
