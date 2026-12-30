@@ -1,14 +1,23 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { handleCors } from "./_lib/cors.js";
-import { incrementStat } from "./_lib/redis.js";
+import { clientIp } from "./_lib/rateLimit.js";
+import { incrementStat, incrementStatWithTtl } from "./_lib/redis.js";
 import { TRACKABLE_EVENTS } from "./_lib/stats.js";
 
 type TrackDependencies = {
 	handleCors: typeof handleCors;
 	incrementStat: typeof incrementStat;
+	incrementStatWithTtl: typeof incrementStatWithTtl;
 };
 
-const defaultDependencies: TrackDependencies = { handleCors, incrementStat };
+// Events per IP per minute that still count.
+const MAX_PER_MINUTE = 30;
+
+const defaultDependencies: TrackDependencies = {
+	handleCors,
+	incrementStat,
+	incrementStatWithTtl,
+};
 
 /**
  * Public, unauthenticated counter bump for lightweight site events
@@ -35,7 +44,11 @@ export function createTrackHandler(dependencies = defaultDependencies) {
 		}
 
 		try {
-			await dependencies.incrementStat(key);
+			const hits = await dependencies.incrementStatWithTtl(
+				`ratelimit:track:${clientIp(req)}`,
+				60,
+			);
+			if (hits <= MAX_PER_MINUTE) await dependencies.incrementStat(key);
 		} catch {
 			// Best-effort vanity counter — never surface an error to the caller.
 		}

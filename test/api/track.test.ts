@@ -7,6 +7,7 @@ function makeHandler() {
 	const increments: string[] = [];
 	const handler = createTrackHandler({
 		handleCors: () => false,
+		incrementStatWithTtl: async () => 1,
 		incrementStat: async (key) => {
 			increments.push(key);
 			return increments.filter((k) => k === key).length;
@@ -19,6 +20,7 @@ test("track handler stops on CORS preflight without incrementing", async () => {
 	let incremented = false;
 	const handler = createTrackHandler({
 		handleCors: () => true,
+		incrementStatWithTtl: async () => 1,
 		incrementStat: async () => {
 			incremented = true;
 			return 1;
@@ -103,6 +105,7 @@ test("track handler rejects unknown, missing, and prototype-chain event names", 
 test("track handler swallows counter errors and still returns 202", async () => {
 	const handler = createTrackHandler({
 		handleCors: () => false,
+		incrementStatWithTtl: async () => 1,
 		incrementStat: async () => {
 			throw new Error("redis down");
 		},
@@ -114,4 +117,23 @@ test("track handler swallows counter errors and still returns 202", async () => 
 
 	assert.equal(res.statusCode, 202);
 	assert.deepEqual(res.jsonBody, { ok: true });
+});
+
+test("track handler stops counting past 30 events a minute from one IP", async () => {
+	let counted = 0;
+	let hits = 0;
+	const handler = createTrackHandler({
+		handleCors: () => false,
+		incrementStatWithTtl: async () => ++hits,
+		incrementStat: async () => ++counted,
+	});
+
+	for (let i = 0; i < 40; i++) {
+		await handler(
+			createRequest({ method: "POST", body: { event: "confetti" } }),
+			createResponse(),
+		);
+	}
+
+	assert.equal(counted, 30);
 });
